@@ -93,7 +93,11 @@ class ImuProcess {
   bool imu_need_init_ = true;
 };
 
-ImuProcess::ImuProcess() : start_timestamp_(-1), b_first_frame_(true), imu_need_init_(true) {
+ImuProcess::ImuProcess()
+    : start_timestamp_(-1),
+      last_lidar_end_time_(-1.0),
+      b_first_frame_(true),
+      imu_need_init_(true) {
   init_iter_num   = 1;
   Q               = process_noise_cov();
   cov_acc         = V3D(0.1, 0.1, 0.1);
@@ -103,6 +107,7 @@ ImuProcess::ImuProcess() : start_timestamp_(-1), b_first_frame_(true), imu_need_
   mean_acc        = V3D(0, 0, -1.0);
   mean_gyr        = V3D(0, 0, 0);
   angvel_last     = Zero3d;
+  acc_s_last      = Zero3d;
   Lidar_T_wrt_IMU = Zero3d;
   Lidar_R_wrt_IMU = Eye3d;
   last_imu_.reset(new sensor_msgs::msg::Imu());
@@ -115,8 +120,10 @@ void ImuProcess::Reset() {
   mean_acc         = V3D(0, 0, -1.0);
   mean_gyr         = V3D(0, 0, 0);
   angvel_last      = Zero3d;
+  acc_s_last       = Zero3d;
   imu_need_init_   = true;
   start_timestamp_ = -1;
+  last_lidar_end_time_ = -1.0;
   init_iter_num    = 1;
   v_imu_.clear();
   IMUpose.clear();
@@ -391,6 +398,17 @@ void ImuProcess::Process(const MeasureGroup &meas,
       cov_acc = cov_acc_scale;
       cov_gyr = cov_gyr_scale;
       RCLCPP_INFO(rclcpp::get_logger("imu_processing"), "IMU Initial Done");
+      RCLCPP_INFO(rclcpp::get_logger("imu_processing"),
+                  "IMU init stats: samples=%d mean_acc=[%.6f %.6f %.6f] norm=%.6f "
+                  "mean_gyr=[%.6f %.6f %.6f]",
+                  init_iter_num,
+                  mean_acc[0],
+                  mean_acc[1],
+                  mean_acc[2],
+                  mean_acc.norm(),
+                  mean_gyr[0],
+                  mean_gyr[1],
+                  mean_gyr[2]);
       // RCLCPP_INFO(rclcpp::get_logger("imu_processing"),
       // "IMU Initial Done: Gravity: %.4f %.4f %.4f %.4f; state.bias_g: %.4f %.4f %.4f; acc
       // covarience: %.8f %.8f %.8f; gry covarience: %.8f %.8f %.8f",

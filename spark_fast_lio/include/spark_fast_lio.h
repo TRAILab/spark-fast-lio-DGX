@@ -275,7 +275,9 @@ class SPARKFastLIO2 : public rclcpp::Node {
   bool lidar_pushed_                = false;
   bool flg_first_scan_              = true;
   bool flg_exit_                    = false;
-  bool flg_EKF_inited_;
+  bool flg_EKF_inited_             = false;
+  bool has_last_lidar_timestamp_    = false;
+  bool has_last_imu_timestamp_      = false;
 
   std::deque<V3D> global_gravity_directions_;
 
