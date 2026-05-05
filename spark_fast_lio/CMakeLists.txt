@@ -7,14 +7,19 @@ set(CMAKE_CXX_FLAGS "-O3")
 
 add_definitions(-DROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fexceptions" )
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fexceptions -ffp-contract=off" )
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -std=c++0x -fexceptions")
+# -ffp-contract=off disables compiler-emitted FMA fusion of a*b+c, which
+# differs between x86 and arm64 in subtle ways and is a common source of
+# cross-architecture numerical drift. Negligible perf impact.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -std=c++0x -fexceptions -ffp-contract=off")
 
 message(STATUS "Current CPU archtecture: ${CMAKE_SYSTEM_PROCESSOR}")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86)|(X86)|(amd64)|(AMD64)" )
+# Upstream regex only matched x86 — that left arm64 hosts (e.g. DGX Spark,
+# Jetson) stuck on MP_PROC_NUM=1, which wastes cores. Treat both archs the same.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86)|(X86)|(amd64)|(AMD64)|(aarch64)|(arm64)" )
   include(ProcessorCount)
   ProcessorCount(N)
   message(STATUS "Processer number:  ${N}")
@@ -91,7 +96,7 @@ add_library(spark_lio_component SHARED
 )
 
 # Example: C++ standard
-target_compile_features(spark_lio_component PUBLIC cxx_std_20)
+target_compile_features(spark_lio_component PUBLIC cxx_std_17)
 
 # Link external libs. Replace `ikd_tree` with your actual library name
 target_link_libraries(spark_lio_component
