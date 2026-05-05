@@ -1,0 +1,36 @@
+# Build artifacts
+build/
+install/
+log/
+
+# Point cloud outputs (24 GB+ on this checkout — must not enter build context)
+spark_fast_lio/PCD/
+
+# Python virtual environment
+scripts/.venv/
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.vscode/
+.idea/
+
+# Documentation
+README.md
+*.md
+
+# Docker files
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# Temporary files
+*.tmp
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
