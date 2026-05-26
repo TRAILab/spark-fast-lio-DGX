@@ -33,7 +33,7 @@
 
 #define MAX_INI_COUNT (10)
 
-bool time_list(PointType &x, PointType &y) { return (x.curvature < y.curvature); }
+bool time_list(const PointType &x, const PointType &y) { return (x.curvature < y.curvature); }
 
 /// *************IMU Process and undistortion
 class ImuProcess {
@@ -58,7 +58,6 @@ class ImuProcess {
                PointCloudXYZI::Ptr pcl_un_);
   state_ikfom IntegrateIMU(const std::deque<sensor_msgs::msg::Imu> imu_queue,
                            esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state);
-  std::ofstream fout_imu;
   V3D cov_acc;
   V3D cov_gyr;
   V3D cov_acc_scale;
@@ -254,7 +253,7 @@ void ImuProcess::UndistortPcl(const MeasureGroup &meas,
 
   /*** sort point clouds by offset time ***/
   pcl_out = *(meas.lidar);
-  sort(pcl_out.points.begin(), pcl_out.points.end(), time_list);
+  std::stable_sort(pcl_out.points.begin(), pcl_out.points.end(), time_list);
   // cout<<"[ IMU Process ]: Process lidar from "<<pcl_beg_time<<" to "<<pcl_end_time<<", "
   //          <<meas.imu.size()<<" imu msgs from "<<imu_beg_time<<" to "<<imu_end_time<<endl;
 
@@ -415,7 +414,6 @@ void ImuProcess::Process(const MeasureGroup &meas,
       //          imu_state.grav[0], imu_state.grav[1], imu_state.grav[2], mean_acc.norm(),
       //          cov_bias_gyr[0], cov_bias_gyr[1], cov_bias_gyr[2], cov_acc[0], cov_acc[1],
       //          cov_acc[2], cov_gyr[0], cov_gyr[1], cov_gyr[2]);
-      fout_imu.open(DEBUG_FILE_DIR("imu.txt"), std::ios::out);
     }
 
     return;

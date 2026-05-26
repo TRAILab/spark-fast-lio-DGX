@@ -15,11 +15,11 @@
     mapping:
       acc_cov: 0.1
       gyr_cov: 0.1
-      b_acc_cov: 0.0001
-      b_gyr_cov: 0.0001
+      b_acc_cov: 0.0002
+      b_gyr_cov: 0.0002
       fov_degree: 360.0
       det_range: 150.0
-      extrinsic_est_en: true      # true: enable the online estimation of IMU-LiDAR extrinsic,
+      extrinsic_est_en: true     # true: enable the online estimation of IMU-LiDAR extrinsic,
 
       # NOTE(hlim): In `vbr_calib.yaml`, it says:
       #imu:
@@ -41,16 +41,16 @@
       path_en: true
       scan_publish_en: true        # false: close all the point cloud output
       dense_publish_en: true       # false: low down the points number in a global-frame point clouds scan.
-      scan_lidarframe_pub_en: true # true: output the point cloud scans in the LiDAR frame
-      scan_bodyframe_pub_en: true  # true: output the point cloud scans in IMU-body frame
+      scan_lidarframe_pub_en: false # true: output the point cloud scans in the LiDAR frame
+      scan_bodyframe_pub_en: false  # true: output the point cloud scans in IMU-body frame
       scan_baseframe_pub_en: false  # true: output the point cloud scans in the base frame
 
     pcd_save:
-      pcd_save_en: true
+      pcd_save_en: false
       interval: 100                 # how many LiDAR frames saved in each pcd file;
       # -1 : all frames will be saved in ONE pcd file, may lead to memory crash when having too much frames.
 
-    verbose: true
+    verbose: false
     runtime_pos_log_enable: false
     point_filter_num_for_preprocessing: 1 # If it is set to `1`, full point cloud gonna be publlished
     point_filter_num: 4                   # For pose estimation.

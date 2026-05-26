@@ -1,7 +1,7 @@
 ---
 launch:
   - arg: {name: start_rviz, default: 'true', description: automatically start rviz}
-  - arg: {name: use_sim_time, default: 'false', description: use simulation time}
+  - arg: {name: use_sim_time, default: 'true', description: use simulation time}
 
   - arg: {name: rviz_path,   default: $(find-pkg-share spark_fast_lio)/rviz/ouster_vbr.rviz, description: rviz file to load}
   - arg: {name: config_path, default: $(find-pkg-share spark_fast_lio)/config/ouster_utias.yaml, description: Model-specific configuration}
@@ -12,6 +12,7 @@ launch:
       name: lio_mapping
       output: screen
       on_exit: shutdown
+      launch-prefix: "env OMP_NUM_THREADS=5 taskset -c 5-9"
 
       remap:
         - { from: 'lidar', to: '/ouster/points' }
@@ -25,7 +26,7 @@ launch:
         - name: "common.imu_frame"
           value: "imu_link_ned"
         - name: "gravity_alignment.enable_gravity_alignment"
-          value: false
+          value: true
 
         - from: $(var config_path)
 

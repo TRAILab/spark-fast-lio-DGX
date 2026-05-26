@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
 #include <stdexcept>
 
 #include <omp.h>
@@ -1070,15 +1073,78 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
   feats_undistort_->clear();
 
   imu_processor_->Process(Measures, kf_, cloud_undistort_);
+
+  // Diagnose cloud_undistort_ size, NaN count, and spatial extent of valid points.
+  {
+    static int cloud_diag_count = 0;
+    if (cloud_diag_count++ < 5) {
+      int nan_count = 0;
+      float xmin = std::numeric_limits<float>::max(), xmax = -xmin;
+      float ymin = xmin, ymax = -xmin;
+      float zmin = xmin, zmax = -xmin;
+      for (const auto &p : cloud_undistort_->points) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+          ++nan_count;
+        } else {
+          xmin = std::min(xmin, p.x); xmax = std::max(xmax, p.x);
+          ymin = std::min(ymin, p.y); ymax = std::max(ymax, p.y);
+          zmin = std::min(zmin, p.z); zmax = std::max(zmax, p.z);
+        }
+      }
+      RCLCPP_WARN(get_logger(),
+                  "[cloud_diag #%d] size=%zu nan=%d  "
+                  "x=[%.2f,%.2f] y=[%.2f,%.2f] z=[%.2f,%.2f]",
+                  cloud_diag_count, cloud_undistort_->size(), nan_count,
+                  xmin, xmax, ymin, ymax, zmin, zmax);
+    }
+  }
+
   feats_undistort_->reserve(cloud_undistort_->size() / point_filter_num_);
 
   for (size_t i = 0; i < cloud_undistort_->points.size(); i++) {
     if (i % point_filter_num_ == 0) {
-      feats_undistort_->push_back(cloud_undistort_->points[i]);
+      const auto &p = cloud_undistort_->points[i];
+      if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+        feats_undistort_->push_back(p);
+      }
+    }
+  }
+
+  // Log feats_undistort_ valid/NaN split + spatial distribution of valid points
+  {
+    static int feats_diag_count = 0;
+    if (feats_diag_count++ < 5) {
+      int valid = 0, nan = 0, near_origin = 0;
+      double sx = 0, sy = 0, sz = 0;
+      double sx2 = 0, sy2 = 0, sz2 = 0;
+      for (const auto &p : feats_undistort_->points) {
+        if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+          ++valid;
+          sx += p.x; sy += p.y; sz += p.z;
+          sx2 += p.x*p.x; sy2 += p.y*p.y; sz2 += p.z*p.z;
+          if (p.x*p.x + p.y*p.y + p.z*p.z < 0.01f) ++near_origin;
+        } else {
+          ++nan;
+        }
+      }
+      RCLCPP_WARN(get_logger(),
+                  "[feats_diag #%d] size=%zu valid=%d nan=%d near_origin=%d",
+                  feats_diag_count, feats_undistort_->size(), valid, nan, near_origin);
+      if (valid > 0) {
+        double mx = sx/valid, my = sy/valid, mz = sz/valid;
+        double stdx = std::sqrt(sx2/valid - mx*mx);
+        double stdy = std::sqrt(sy2/valid - my*my);
+        double stdz = std::sqrt(sz2/valid - mz*mz);
+        RCLCPP_WARN(get_logger(),
+                    "[feats_diag #%d] centroid=(%.3f,%.3f,%.3f)  std=(%.3f,%.3f,%.3f)  leaf=%.3f",
+                    feats_diag_count, mx, my, mz, stdx, stdy, stdz,
+                    static_cast<double>(down_size_filter_.getLeafSize()[0]));
+      }
     }
   }
 
   latest_state_ = kf_.get_x();
+  const state_ikfom propagated_state = latest_state_;  // snapshot before EKF correction
 
   if (feats_undistort_->empty() || (feats_undistort_ == NULL)) {
     RCLCPP_WARN_STREAM(this->get_logger(), "No point, skip this scan!\n");
@@ -1089,7 +1155,13 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
   if (enable_gravity_alignment_ && !is_gravity_aligned_ && !base_frame_.empty()) {
     if (!flg_EKF_inited_) {
       // Assume that it is stationary at the beginning.
-      mean_acc_stopped_ = Measures.getMeanAcc();
+      const auto &mean_acc = Measures.getMeanAcc();
+      mean_acc_stopped_    = mean_acc;
+      RCLCPP_WARN(get_logger(),
+            "mean_acc: %.4f %.4f %.4f  norm=%.4f  time=%.3f",
+            mean_acc(0), mean_acc(1), mean_acc(2),
+            mean_acc.norm(),
+            Measures.lidar_beg_time - first_lidar_time_);
     } else {
       const auto &mean_acc = Measures.getMeanAcc();
       if (isMotionStopped(mean_acc_stopped_, mean_acc, acc_diff_thr_)) {
@@ -1179,6 +1251,7 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
 
   latest_state_          = kf_.get_x();
   kf_for_preintegration_ = kf_;
+
   // Update corrected rotation here
   latest_state_.pos = R_gravity_aligned_ * latest_state_.pos;
   latest_state_.rot = R_gravity_aligned_ * latest_state_.rot;
