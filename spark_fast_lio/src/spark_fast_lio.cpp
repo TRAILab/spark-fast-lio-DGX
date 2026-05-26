@@ -1,6 +1,10 @@
 #include "spark_fast_lio.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
 #include <stdexcept>
 
 #include <omp.h>
@@ -85,8 +89,19 @@ SPARKFastLIO2::SPARKFastLIO2(const rclcpp::NodeOptions &options)
   auto g_vec = declare_parameter<std::vector<double>>("gravity_alignment.g_base", {0.0, 0.0, -1.0});
   g_base_ << g_vec[0], g_vec[1], g_vec[2];
 
-  rclcpp::QoS lidar_qos(rclcpp::KeepLast(10));
-  lidar_qos.reliable();
+  const int lidar_qos_depth =
+      std::max<int>(1, static_cast<int>(declare_parameter<int>("common.lidar_qos_depth", 100)));
+  const int imu_qos_depth =
+      std::max<int>(1, static_cast<int>(declare_parameter<int>("common.imu_qos_depth", 2000)));
+  const bool lidar_qos_reliable = declare_parameter<bool>("common.lidar_qos_reliable", true);
+  const bool imu_qos_reliable   = declare_parameter<bool>("common.imu_qos_reliable", false);
+
+  rclcpp::QoS lidar_qos{rclcpp::KeepLast(static_cast<size_t>(lidar_qos_depth))};
+  if (lidar_qos_reliable) {
+    lidar_qos.reliable();
+  } else {
+    lidar_qos.best_effort();
+  }
   lidar_qos.durability_volatile();
   sub_lidar_      = create_subscription<sensor_msgs::msg::PointCloud2>(
       "lidar",
@@ -99,7 +114,13 @@ SPARKFastLIO2::SPARKFastLIO2(const rclcpp::NodeOptions &options)
       lidar_qos,
       std::bind(&SPARKFastLIO2::livoxLidarCallback, this, std::placeholders::_1));
 #endif
-  auto imu_qos = rclcpp::SensorDataQoS();
+  rclcpp::QoS imu_qos{rclcpp::KeepLast(static_cast<size_t>(imu_qos_depth))};
+  if (imu_qos_reliable) {
+    imu_qos.reliable();
+  } else {
+    imu_qos.best_effort();
+  }
+  imu_qos.durability_volatile();
   sub_imu_ = create_subscription<sensor_msgs::msg::Imu>(
       "imu", imu_qos, std::bind(&SPARKFastLIO2::imuCallback, this, std::placeholders::_1));
 
@@ -373,11 +394,12 @@ void SPARKFastLIO2::standardLiDARCallback(const sensor_msgs::msg::PointCloud2 &m
   scan_count_++;
   rclcpp::Time msg_time = msg.header.stamp;
 
-  if (msg_time < last_lidar_timestamp_) {
+  if (has_last_lidar_timestamp_ && msg_time < last_lidar_timestamp_) {
     RCLCPP_ERROR(get_logger(), "Lidar loopback detected, clearing buffers");
     lidar_buffer_.clear();
   }
   last_lidar_timestamp_ = msg_time;
+  has_last_lidar_timestamp_ = true;
 
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
   preprocessor_->process(msg, ptr);
@@ -397,11 +419,12 @@ void SPARKFastLIO2::livoxLiDARCallback(
   scan_count_++;
   rclcpp::Time msg_time = msg.header.stamp;
 
-  if (msg_time < last_lidar_timestamp_) {
+  if (has_last_lidar_timestamp_ && msg_time < last_lidar_timestamp_) {
     RCLCPP_ERROR(get_logger(), "Livox loopback, clearing buffers");
     lidar_buffer_.clear();
   }
   last_lidar_timestamp_ = msg_time;
+  has_last_lidar_timestamp_ = true;
 
   const auto diff_s = std::abs((last_imu_timestamp_ - last_lidar_timestamp_).seconds());
   if (!time_sync_en_ && diff_s > 10.0 && !imu_buffer_.empty() && !lidar_buffer_.empty()) {
@@ -442,7 +465,7 @@ void SPARKFastLIO2::imuCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg)
     imu_input->header.stamp = stamp;
   }
 
-  if (stamp < last_imu_timestamp_) {
+  if (has_last_imu_timestamp_ && stamp < last_imu_timestamp_) {
     RCLCPP_WARN_STREAM(get_logger(),
                        "IMU loopback, clearing buffers (previous: "
                            << last_imu_timestamp_.nanoseconds()
@@ -451,6 +474,7 @@ void SPARKFastLIO2::imuCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg)
     kf_for_preintegration_.reset();
   }
   last_imu_timestamp_ = stamp;
+  has_last_imu_timestamp_ = true;
 
   if (kf_for_preintegration_.has_value()) {
     integrateIMU(*kf_for_preintegration_, *imu_input);
@@ -938,21 +962,32 @@ bool SPARKFastLIO2::syncPackages(MeasureGroup &meas, bool verbose) {
     meas.lidar_beg_time       = time_buffer_.front();
     static double denominator = 1000;
 
+    // Find the latest per-point time within the scan. We can't use
+    // points.back().curvature: some lidar drivers (notably Ouster) publish
+    // PointCloud2 in spatial order (column x ring), not temporal order, so
+    // back() can land anywhere within the scan.
+    double max_curv = 0.0;
+    for (const auto &p : meas.lidar->points) {
+      if (p.curvature > max_curv) max_curv = p.curvature;
+    }
+
     if (meas.lidar->points.size() <= 1) {
       lidar_end_time_ = meas.lidar_beg_time + lidar_mean_scantime_;
-    } else if (meas.lidar->points.back().curvature / denominator < 0.5 * lidar_mean_scantime_) {
+    } else if (max_curv / denominator < 0.5 * lidar_mean_scantime_) {
       lidar_end_time_ = meas.lidar_beg_time + lidar_mean_scantime_;
     } else {
       scan_num_++;
-      if (meas.lidar->points.back().curvature < 80 || meas.lidar->points.back().curvature > 120) {
+      // Warn only after the running mean stabilizes; tolerates 10/20/100 Hz
+      // lidars without hardcoded bounds.
+      const double mean_ms = lidar_mean_scantime_ * 1000.0;
+      if (scan_num_ > 5 && (max_curv < 0.5 * mean_ms || max_curv > 1.5 * mean_ms)) {
         RCLCPP_WARN(this->get_logger(),
-                    "meas.lidar->points.back().curvature (%.2f) should be close to 100. Please "
-                    "check the `timestamp_unit` "
-                    "or values of `time` (or `t`) field of the point cloud input from your sensor.",
-                    meas.lidar->points.back().curvature);
+                    "max per-point curvature (%.2f ms) deviates from running mean (%.2f ms). "
+                    "Check the `timestamp_unit` or `t` field of your point cloud input.",
+                    max_curv, mean_ms);
       }
 
-      double dt       = meas.lidar->points.back().curvature / 1000.0;
+      double dt       = max_curv / 1000.0;
       lidar_end_time_ = meas.lidar_beg_time + dt;
       lidar_mean_scantime_ += (dt - lidar_mean_scantime_) / static_cast<double>(scan_num_);
     }
@@ -985,6 +1020,31 @@ bool SPARKFastLIO2::syncPackages(MeasureGroup &meas, bool verbose) {
     imu_buffer_.pop_front();
   }
 
+  if (verbose) {
+    static int sync_debug_count = 0;
+    if (sync_debug_count++ < 80 || meas.imu.size() < 3) {
+      const double imu_front_time =
+          meas.imu.empty() ? 0.0 : rclcpp::Time(meas.imu.front()->header.stamp).seconds();
+      const double imu_back_time =
+          meas.imu.empty() ? 0.0 : rclcpp::Time(meas.imu.back()->header.stamp).seconds();
+      RCLCPP_INFO(this->get_logger(),
+                  "sync package: lidar_pts=%zu imu=%zu lidar=[%.6f, %.6f] imu=[%.6f, %.6f]",
+                  meas.lidar->points.size(),
+                  meas.imu.size(),
+                  meas.lidar_beg_time,
+                  lidar_end_time_,
+                  imu_front_time,
+                  imu_back_time);
+    }
+  }
+
+  static int sparse_imu_warn_count = 0;
+  if (meas.imu.size() < 3 && sparse_imu_warn_count++ < 20) {
+    RCLCPP_WARN(this->get_logger(),
+                "Only %zu IMU messages were synced for one LiDAR scan. This can cause startup drift.",
+                meas.imu.size());
+  }
+
   lidar_buffer_.pop_front();
   time_buffer_.pop_front();
   lidar_pushed_ = false;
@@ -1013,15 +1073,78 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
   feats_undistort_->clear();
 
   imu_processor_->Process(Measures, kf_, cloud_undistort_);
+
+  // Diagnose cloud_undistort_ size, NaN count, and spatial extent of valid points.
+  {
+    static int cloud_diag_count = 0;
+    if (cloud_diag_count++ < 5) {
+      int nan_count = 0;
+      float xmin = std::numeric_limits<float>::max(), xmax = -xmin;
+      float ymin = xmin, ymax = -xmin;
+      float zmin = xmin, zmax = -xmin;
+      for (const auto &p : cloud_undistort_->points) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+          ++nan_count;
+        } else {
+          xmin = std::min(xmin, p.x); xmax = std::max(xmax, p.x);
+          ymin = std::min(ymin, p.y); ymax = std::max(ymax, p.y);
+          zmin = std::min(zmin, p.z); zmax = std::max(zmax, p.z);
+        }
+      }
+      RCLCPP_WARN(get_logger(),
+                  "[cloud_diag #%d] size=%zu nan=%d  "
+                  "x=[%.2f,%.2f] y=[%.2f,%.2f] z=[%.2f,%.2f]",
+                  cloud_diag_count, cloud_undistort_->size(), nan_count,
+                  xmin, xmax, ymin, ymax, zmin, zmax);
+    }
+  }
+
   feats_undistort_->reserve(cloud_undistort_->size() / point_filter_num_);
 
   for (size_t i = 0; i < cloud_undistort_->points.size(); i++) {
     if (i % point_filter_num_ == 0) {
-      feats_undistort_->push_back(cloud_undistort_->points[i]);
+      const auto &p = cloud_undistort_->points[i];
+      if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+        feats_undistort_->push_back(p);
+      }
+    }
+  }
+
+  // Log feats_undistort_ valid/NaN split + spatial distribution of valid points
+  {
+    static int feats_diag_count = 0;
+    if (feats_diag_count++ < 5) {
+      int valid = 0, nan = 0, near_origin = 0;
+      double sx = 0, sy = 0, sz = 0;
+      double sx2 = 0, sy2 = 0, sz2 = 0;
+      for (const auto &p : feats_undistort_->points) {
+        if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+          ++valid;
+          sx += p.x; sy += p.y; sz += p.z;
+          sx2 += p.x*p.x; sy2 += p.y*p.y; sz2 += p.z*p.z;
+          if (p.x*p.x + p.y*p.y + p.z*p.z < 0.01f) ++near_origin;
+        } else {
+          ++nan;
+        }
+      }
+      RCLCPP_WARN(get_logger(),
+                  "[feats_diag #%d] size=%zu valid=%d nan=%d near_origin=%d",
+                  feats_diag_count, feats_undistort_->size(), valid, nan, near_origin);
+      if (valid > 0) {
+        double mx = sx/valid, my = sy/valid, mz = sz/valid;
+        double stdx = std::sqrt(sx2/valid - mx*mx);
+        double stdy = std::sqrt(sy2/valid - my*my);
+        double stdz = std::sqrt(sz2/valid - mz*mz);
+        RCLCPP_WARN(get_logger(),
+                    "[feats_diag #%d] centroid=(%.3f,%.3f,%.3f)  std=(%.3f,%.3f,%.3f)  leaf=%.3f",
+                    feats_diag_count, mx, my, mz, stdx, stdy, stdz,
+                    static_cast<double>(down_size_filter_.getLeafSize()[0]));
+      }
     }
   }
 
   latest_state_ = kf_.get_x();
+  const state_ikfom propagated_state = latest_state_;  // snapshot before EKF correction
 
   if (feats_undistort_->empty() || (feats_undistort_ == NULL)) {
     RCLCPP_WARN_STREAM(this->get_logger(), "No point, skip this scan!\n");
@@ -1032,7 +1155,13 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
   if (enable_gravity_alignment_ && !is_gravity_aligned_ && !base_frame_.empty()) {
     if (!flg_EKF_inited_) {
       // Assume that it is stationary at the beginning.
-      mean_acc_stopped_ = Measures.getMeanAcc();
+      const auto &mean_acc = Measures.getMeanAcc();
+      mean_acc_stopped_    = mean_acc;
+      RCLCPP_WARN(get_logger(),
+            "mean_acc: %.4f %.4f %.4f  norm=%.4f  time=%.3f",
+            mean_acc(0), mean_acc(1), mean_acc(2),
+            mean_acc.norm(),
+            Measures.lidar_beg_time - first_lidar_time_);
     } else {
       const auto &mean_acc = Measures.getMeanAcc();
       if (isMotionStopped(mean_acc_stopped_, mean_acc, acc_diff_thr_)) {
@@ -1122,6 +1251,7 @@ void SPARKFastLIO2::processLidarAndImu(MeasureGroup &Measures) {
 
   latest_state_          = kf_.get_x();
   kf_for_preintegration_ = kf_;
+
   // Update corrected rotation here
   latest_state_.pos = R_gravity_aligned_ * latest_state_.pos;
   latest_state_.rot = R_gravity_aligned_ * latest_state_.rot;

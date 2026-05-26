@@ -33,7 +33,7 @@
 
 #define MAX_INI_COUNT (10)
 
-bool time_list(PointType &x, PointType &y) { return (x.curvature < y.curvature); }
+bool time_list(const PointType &x, const PointType &y) { return (x.curvature < y.curvature); }
 
 /// *************IMU Process and undistortion
 class ImuProcess {
@@ -58,7 +58,6 @@ class ImuProcess {
                PointCloudXYZI::Ptr pcl_un_);
   state_ikfom IntegrateIMU(const std::deque<sensor_msgs::msg::Imu> imu_queue,
                            esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state);
-  std::ofstream fout_imu;
   V3D cov_acc;
   V3D cov_gyr;
   V3D cov_acc_scale;
@@ -93,7 +92,11 @@ class ImuProcess {
   bool imu_need_init_ = true;
 };
 
-ImuProcess::ImuProcess() : start_timestamp_(-1), b_first_frame_(true), imu_need_init_(true) {
+ImuProcess::ImuProcess()
+    : start_timestamp_(-1),
+      last_lidar_end_time_(-1.0),
+      b_first_frame_(true),
+      imu_need_init_(true) {
   init_iter_num   = 1;
   Q               = process_noise_cov();
   cov_acc         = V3D(0.1, 0.1, 0.1);
@@ -103,6 +106,7 @@ ImuProcess::ImuProcess() : start_timestamp_(-1), b_first_frame_(true), imu_need_
   mean_acc        = V3D(0, 0, -1.0);
   mean_gyr        = V3D(0, 0, 0);
   angvel_last     = Zero3d;
+  acc_s_last      = Zero3d;
   Lidar_T_wrt_IMU = Zero3d;
   Lidar_R_wrt_IMU = Eye3d;
   last_imu_.reset(new sensor_msgs::msg::Imu());
@@ -115,8 +119,10 @@ void ImuProcess::Reset() {
   mean_acc         = V3D(0, 0, -1.0);
   mean_gyr         = V3D(0, 0, 0);
   angvel_last      = Zero3d;
+  acc_s_last       = Zero3d;
   imu_need_init_   = true;
   start_timestamp_ = -1;
+  last_lidar_end_time_ = -1.0;
   init_iter_num    = 1;
   v_imu_.clear();
   IMUpose.clear();
@@ -247,7 +253,7 @@ void ImuProcess::UndistortPcl(const MeasureGroup &meas,
 
   /*** sort point clouds by offset time ***/
   pcl_out = *(meas.lidar);
-  sort(pcl_out.points.begin(), pcl_out.points.end(), time_list);
+  std::stable_sort(pcl_out.points.begin(), pcl_out.points.end(), time_list);
   // cout<<"[ IMU Process ]: Process lidar from "<<pcl_beg_time<<" to "<<pcl_end_time<<", "
   //          <<meas.imu.size()<<" imu msgs from "<<imu_beg_time<<" to "<<imu_end_time<<endl;
 
@@ -391,13 +397,23 @@ void ImuProcess::Process(const MeasureGroup &meas,
       cov_acc = cov_acc_scale;
       cov_gyr = cov_gyr_scale;
       RCLCPP_INFO(rclcpp::get_logger("imu_processing"), "IMU Initial Done");
+      RCLCPP_INFO(rclcpp::get_logger("imu_processing"),
+                  "IMU init stats: samples=%d mean_acc=[%.6f %.6f %.6f] norm=%.6f "
+                  "mean_gyr=[%.6f %.6f %.6f]",
+                  init_iter_num,
+                  mean_acc[0],
+                  mean_acc[1],
+                  mean_acc[2],
+                  mean_acc.norm(),
+                  mean_gyr[0],
+                  mean_gyr[1],
+                  mean_gyr[2]);
       // RCLCPP_INFO(rclcpp::get_logger("imu_processing"),
       // "IMU Initial Done: Gravity: %.4f %.4f %.4f %.4f; state.bias_g: %.4f %.4f %.4f; acc
       // covarience: %.8f %.8f %.8f; gry covarience: %.8f %.8f %.8f",
       //          imu_state.grav[0], imu_state.grav[1], imu_state.grav[2], mean_acc.norm(),
       //          cov_bias_gyr[0], cov_bias_gyr[1], cov_bias_gyr[2], cov_acc[0], cov_acc[1],
       //          cov_acc[2], cov_gyr[0], cov_gyr[1], cov_gyr[2]);
-      fout_imu.open(DEBUG_FILE_DIR("imu.txt"), std::ios::out);
     }
 
     return;
