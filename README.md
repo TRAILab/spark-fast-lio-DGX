@@ -1,3 +1,49 @@
+> [!NOTE]
+> This repository is a TRAILab fork of [MIT-SPARK/spark-fast-lio](https://github.com/MIT-SPARK/spark-fast-lio).
+> The original README is preserved below. Fork-specific changes are documented in **TRAILab / DGX Spark Notes**.
+
+## TRAILab / DGX Spark Notes
+
+This fork adds targeted fixes and configuration for running SPARK-FAST-LIO on the
+**NVIDIA DGX Spark** platform with an **Ouster LiDAR**.
+
+### Bug Fixes
+- **NaN/Inf point filtering**: Invalid points are now discarded before entering the EKF,
+  preventing numerical instability on noisy scans.
+- **Stable sort in IMU undistortion**: Replaced `sort` with `std::stable_sort` so points
+  with equal timestamps retain their original order (important for Ouster point clouds).
+
+### DGX Spark Performance
+- Added `-march=native` for architecture-specific compiler optimization.
+- Added a >16-core multi-processing tier (16 OMP threads) in `CMakeLists.txt`.
+- Launch prefix pins the LIO node to CPU cores 5–9 (`taskset -c 5-9`, `OMP_NUM_THREADS=5`)
+  to reduce scheduling contention with other processes.
+
+### Ouster / UTIAS Dataset Configuration (`ouster_utias`)
+- `use_sim_time` defaults to `true` for rosbag playback.
+- Gravity alignment enabled by default.
+- Disabled `scan_lidarframe_pub_en`, `scan_bodyframe_pub_en`, and `pcd_save_en` to
+  reduce unnecessary I/O and topic overhead.
+- Slightly relaxed IMU bias covariance (`b_acc_cov`, `b_gyr_cov`: 0.0001 → 0.0002).
+
+### Running on UTIAS / DGX Spark
+
+```bash
+ros2 launch spark_fast_lio mapping_utias.launch.yaml
+```
+
+
+### Acknowledgement
+
+We thank [MIT SPARK Lab](https://github.com/MIT-SPARK) for the original SPARK-FAST-LIO implementation.
+We also thank the [HKU MaRS Lab](https://mars.hku.hk/) team. SPARK-FAST-LIO is built upon FAST-LIO2, whose original code can be found [here](https://github.com/hku-mars/FAST_LIO).
+
+
+Unless otherwise noted, the original installation and running instructions from MIT-SPARK
+are preserved below.
+
+---
+
 <div align="center">
     <h1>SPARK-FAST-LIO</h1>
     <a href="https://github.com/MIT-SPARK/spark-fast-lio2"><img src="https://img.shields.io/badge/-C++-blue?logo=cplusplus" /></a>
