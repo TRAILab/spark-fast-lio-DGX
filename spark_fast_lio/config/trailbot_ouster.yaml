@@ -1,0 +1,49 @@
+/**:
+  ros__parameters:
+    preprocess:
+      lidar_type: 3                # 3 = Ouster
+      scan_line: 64                # OS-0-64-U13
+      scan_rate: 20                # 1024x20 mode
+
+      timestamp_unit: 3            # 3 = nanosecond
+      blind: 0.5                   # OS-0 min range ~0.5m; was 1.0 but caused empty scans
+
+    mapping:
+      acc_cov: 0.1
+      gyr_cov: 0.1
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+      fov_degree: 360.0
+      det_range: 50.0
+      extrinsic_est_en: false
+
+      # extrinsic = T_imu_from_lidar (LiDAR pose in IMU frame), since /ouster/points
+      # are published in the os_lidar frame. Computed from metadata
+      # 169.254.245-metadata.json: inv(imu_to_sensor) * lidar_to_sensor.
+      #   lidar_to_sensor: R=Rz(180)=diag(-1,-1,1), t=[0,0,36.18] mm
+      #   imu_to_sensor:   R=I,                     t=[6.253,-11.775,7.645] mm
+      # os_lidar is rotated 180 deg about Z vs os_imu, so extrinsic_R must be Rz(180);
+      # identity here made fast-lio fight the IMU on heading -> shake under motion.
+      extrinsic_T: [-0.006253, 0.011775, 0.028535]
+      extrinsic_R: [-1.0, 0.0, 0.0,
+                    0.0, -1.0, 0.0,
+                    0.0, 0.0, 1.0]
+
+    filter_size_map: 0.3
+
+    publish:
+      path_en: true
+      scan_publish_en: true
+      dense_publish_en: true
+      scan_bodyframe_pub_en: true
+
+    pcd_save:
+      pcd_save_en: false
+      interval: -1
+
+    verbose: false
+    runtime_pos_log_enable: false
+    point_filter_num_for_preprocessing: 1
+    point_filter_num: 4
+    max_iteration: 4
+    cube_side_length: 1000.0

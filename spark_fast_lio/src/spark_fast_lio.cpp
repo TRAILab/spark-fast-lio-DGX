@@ -944,12 +944,16 @@ bool SPARKFastLIO2::syncPackages(MeasureGroup &meas, bool verbose) {
       lidar_end_time_ = meas.lidar_beg_time + lidar_mean_scantime_;
     } else {
       scan_num_++;
-      if (meas.lidar->points.back().curvature < 80 || meas.lidar->points.back().curvature > 120) {
-        RCLCPP_WARN(this->get_logger(),
-                    "meas.lidar->points.back().curvature (%.2f) should be close to 100. Please "
-                    "check the `timestamp_unit` "
-                    "or values of `time` (or `t`) field of the point cloud input from your sensor.",
-                    meas.lidar->points.back().curvature);
+      {
+        const double expected_ms = 1000.0 / preprocessor_->SCAN_RATE;
+        const double cur         = meas.lidar->points.back().curvature;
+        if (cur < 0.5 * expected_ms || cur > 1.5 * expected_ms) {
+          RCLCPP_WARN(this->get_logger(),
+                      "meas.lidar->points.back().curvature (%.2f) should be close to %.0f ms "
+                      "(scan_rate=%d Hz). Please check the `timestamp_unit` or values of `time` "
+                      "(or `t`) field of the point cloud input from your sensor.",
+                      cur, expected_ms, preprocessor_->SCAN_RATE);
+        }
       }
 
       double dt       = meas.lidar->points.back().curvature / 1000.0;
