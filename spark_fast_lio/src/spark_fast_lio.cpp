@@ -489,7 +489,7 @@ void SPARKFastLIO2::integrateIMU(esekfom::esekf<state_ikfom, 12, input_ikfom> &s
   integrated_state.pos = R_gravity_aligned_ * integrated_state.pos;
   integrated_state.rot = R_gravity_aligned_ * integrated_state.rot;
 
-  publishOdometry(integrated_state, stamp);
+  // publishOdometry(integrated_state, stamp);
 }
 
 void SPARKFastLIO2::calcHModel(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_data) {
